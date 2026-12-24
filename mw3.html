@@ -26,10 +26,17 @@ input[type=url]{width:100%;min-height:44px;margin-top:6px;padding:0 12px;font:16
 .pick label{display:block;margin-top:8px}.pick .acts{margin:10px 0 0}
 progress{width:100%;height:14px;margin-top:12px;accent-color:var(--hot)}
 #log{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,monospace;color:var(--soft)}
-#canvas{display:none;position:fixed;inset:0;margin:auto;width:min(100vw,177.78vh);height:min(100vh,56.25vw);background:#000;touch-action:none}
-#bar{display:none;position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:9}
+#canvas{display:none;position:fixed;left:50%;top:50%;width:min(100vw,177.78vh);height:min(100vh,56.25vw);transform:translate(-50%,-50%);background:#000;touch-action:none}
+#bar{display:none;position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:20;gap:6px}
 #bar button{min-height:32px;font-size:13px;padding:0 12px;opacity:.6;background:var(--panel);color:var(--ink)}
-.play #canvas,.play #bar{display:block}.play main{display:none}.play{background:#000;overflow:hidden}
+.play #canvas{display:block}.play #bar{display:flex}.play main{display:none}.play{background:#000;overflow:hidden}
+#fps{position:fixed;z-index:19;top:4px;right:max(8px,env(safe-area-inset-right));font:600 14px ui-monospace,monospace;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000;pointer-events:none}
+#set{position:fixed;z-index:30;top:0;right:0;bottom:0;width:min(400px,100vw);overflow:auto;background:var(--panel);border-left:1.5px solid var(--line);padding:14px max(16px,env(safe-area-inset-right)) 20px 16px}
+#set h2{font-size:20px;margin:0}#set h3{font-size:14px;color:var(--soft);font-weight:600;margin:18px 0 4px}
+#set .top{display:flex;justify-content:space-between;align-items:center}#set button{min-height:40px;font-size:15px;padding:0 14px}
+#set .row{display:flex;align-items:center;gap:10px;min-height:44px}#set .row>span{flex:1}#set select,#set .row input[type=range]{width:165px;flex:none}
+#set select{font:15px system-ui,sans-serif;min-height:38px;padding:0 8px;color:var(--ink);background:var(--bg);border:1.5px solid var(--line);border-radius:8px}
+#set input{accent-color:var(--hot)}#set input[type=checkbox]{width:22px;height:22px}#set p{color:var(--soft);font-size:14px;margin:8px 0}
 </style>
 </head>
 <body>
@@ -45,13 +52,15 @@ progress{width:100%;height:14px;margin-top:12px;accent-color:var(--hot)}
 <div class="acts"><button id="get" class="quiet">Download</button></div></div>
 <div id="busy" hidden><progress id="prog" max="1" value="0"></progress><div class="acts"><button id="stop" class="quiet">Pause</button></div></div>
 <div class="acts" id="kept" hidden><button id="drop" class="quiet">Delete the saved copy</button></div></div>
-<div class="acts"><button id="go" disabled>Start</button><button id="back" class="quiet" hidden>Back to the game</button><button id="copy" class="quiet">Copy log</button></div>
+<div class="acts"><button id="go" disabled>Start</button><button id="open" class="quiet">Settings</button><button id="back" class="quiet" hidden>Back to the game</button><button id="copy" class="quiet">Copy log</button></div>
 <div class="pick" id="keys" hidden><b>Keyboard and mouse</b><span>Click the picture once so the game takes the mouse. Esc gives it back.<br>
 Move W A S D, look with the mouse, shoot left click, aim right click, jump or select Space, crouch or go back C, sprint Shift, reload or use R, switch weapon 1, melee V, grenade G, flash Q, d-pad arrow keys, scores or objectives Tab, pause Enter. F11 is full screen.</span></div>
 <div id="log"></div>
 </main>
 <canvas id="canvas"></canvas>
-<div id="bar"><button id="show">Log</button></div>
+<div id="bar"><button id="show">Log</button><button id="gear">Settings</button></div>
+<div id="fps" hidden></div>
+<div id="set" hidden role="dialog" aria-label="Settings"></div>
 <script>
 const $ = id => document.getElementById(id), KEY = 'mw3log', STORE = 'mw3-engine-1';
 let lines = [], file = null, engine = null, running = false, listed = null;
@@ -241,7 +250,7 @@ $('stop').onclick = () => { $('stop').disabled = true; moving && moving.postMess
 $('drop').onclick = async () => { await wipe(); note(null); file = listed = null; $('source').hidden = false; $('kept').hidden = true; $('isosay').textContent = 'Deleted. Pick your MW3 ISO, or use a link.'; ready(); };
 
 // ---- run ----
-const hear = t => { add(t); if (/Failed to load XEX|Failed to launch module|could not open the disc/.test(t)) setTimeout(() => fail(t), 500); else if (/^program exited/.test(t)) setTimeout(() => fail('the game program ended'), 500); };
+const hear = t => { add(t); const f = /swaps in \d+ ms = ([\d.]+)\/s/.exec(t); if (f) $('fps').textContent = Math.round(f[1]) + ' FPS'; if (/Failed to load XEX|Failed to launch module|could not open the disc/.test(t)) setTimeout(() => fail(t), 500); else if (/^program exited/.test(t)) setTimeout(() => fail('the game program ended'), 500); };
 function findMemory() {
   for (const max of [4096, 3840, 3584, 3328, 3200, 3072]) {
     try { const m = new WebAssembly.Memory({ initial: 3072 * 16, maximum: max * 16, shared: true }); add(`memory: 3072 MB, up to ${max} MB`); return m; }
@@ -252,12 +261,54 @@ function findMemory() {
 // Keyboard and mouse, where there is a mouse. Ctrl is left alone: Ctrl+W closes the tab. Esc is
 // the browser's own key for letting go of the mouse, so Enter pauses.
 const KEYS = matchMedia('(any-pointer: fine)').matches ? ['--mnk_mode=true', ...Object.entries({ a: 'Space', b: 'C', x: 'R', y: '1', left_shoulder: 'Q', right_shoulder: 'G', lstick_press: 'Shift', rstick_press: 'V', back: 'Tab', start: 'Return' }).map(([k, v]) => `--keybind_${k}=${v}`)] : [];
+// ---- settings: kept in this browser. Only what this engine really uses. ----
+const SET = 'mw3set', PLAIN = { res: 1, scaler: 'bilinear', cas: 30, aniso: 3, detail: 100, fill: false, bright: 100, contrast: 100, colour: 100, fps: false, mouse: 100, pad: 40, mute: false };
+const LOOKS = { Fast: { res: 1, scaler: 'bilinear', aniso: 0, detail: 60 }, Normal: { res: 1, scaler: 'bilinear', aniso: 3, detail: 100 }, Sharp: { res: 2, scaler: 'cas', aniso: 5, detail: 100 } };
+let S = { ...PLAIN }, used = null; try { S = { ...S, ...JSON.parse(localStorage.getItem(SET) || '{}') }; } catch {}
+const NOW = [['h', 'Picture'], ['detail', 'Screen detail', [[100, 'Full'], [80, '80%'], [60, '60%'], [45, '45%']]], ['fill', 'Stretch to fill the screen'], ['bright', 'Brightness', 60, 160], ['contrast', 'Contrast', 70, 140], ['colour', 'Colour', 0, 180], ['fps', 'Show FPS']];
+const LATER = [['h', 'Quality (after a restart)'], ['res', 'Game resolution', [[1, 'Original'], [2, '2x, heavy'], [3, '3x, very heavy']]], ['scaler', 'Upscaling', [['bilinear', 'Smooth'], ['cas', 'Sharpened (CAS)'], ['fsr', 'FSR']]], ['cas', 'CAS sharpness', 0, 100], ['aniso', 'Texture sharpness', [[-1, "The game's own"], [0, 'Low'], [2, 'Medium'], [3, 'High (normal)'], [5, 'Highest']]],
+  ['h', 'Controls and sound (after a restart)'], ['mouse', 'Mouse speed', 20, 300], ['pad', 'Touch button visibility', 10, 100], ['mute', 'Mute']];
+const NEEDS = LATER.filter(x => x[0] !== 'h').map(x => x[0]);
+const later = () => used && NEEDS.some(k => used[k] !== S[k]);
+// The game draws as many pixels as the canvas is laid out with; the transform only stretches the result.
+function place() {
+  const c = $('canvas'), w = innerWidth, h = innerHeight, d = S.detail / 100, pw = S.fill ? w : Math.min(w, h * 16 / 9), ph = S.fill ? h : Math.min(h, w * 9 / 16);
+  c.style.width = pw * d + 'px'; c.style.height = ph * d + 'px'; c.style.transform = `translate(-50%,-50%) scale(${1 / d})`;
+  c.style.filter = S.bright === 100 && S.contrast === 100 && S.colour === 100 ? '' : `brightness(${S.bright}%) contrast(${S.contrast}%) saturate(${S.colour}%)`;
+  $('fps').hidden = !(S.fps && document.body.classList.contains('play'));
+}
+addEventListener('resize', place); new MutationObserver(place).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+function put(change) {
+  Object.assign(S, change); try { localStorage.setItem(SET, JSON.stringify(S)); } catch {}
+  place(); const a = $('again'); if (a) a.hidden = !later();
+}
+function panel() {
+  const box = $('set'), el = (n, p = {}, ...kids) => { const e = Object.assign(document.createElement(n), p); e.append(...kids); return e; };
+  const row = ([k, name, a, b]) => {
+    if (k === 'h') return el('h3', { textContent: name });
+    let i;
+    if (Array.isArray(a)) { i = el('select', { onchange: () => put({ [k]: a[i.selectedIndex][0] }) }, ...a.map(([, n]) => el('option', { textContent: n }))); i.selectedIndex = Math.max(0, a.findIndex(x => x[0] === S[k])); }
+    else if (a === undefined) i = el('input', { type: 'checkbox', checked: S[k], onchange: () => put({ [k]: i.checked }) });
+    else i = el('input', { type: 'range', min: a, max: b, value: S[k], oninput: () => put({ [k]: +i.value }) });
+    i.id = 's-' + k; return el('label', { className: 'row' }, el('span', { textContent: name }), i);
+  };
+  const quiet = (textContent, onclick) => el('button', { className: 'quiet', textContent, onclick }), at = box.scrollTop;
+  box.replaceChildren(
+    el('div', { className: 'top' }, el('h2', { textContent: 'Settings' }), quiet('Close', () => { box.hidden = true; })),
+    el('div', { className: 'acts' }, ...Object.entries(LOOKS).map(([n, v]) => quiet(n, () => { put(v); panel(); })), quiet('Reset', () => { put(PLAIN); panel(); })),
+    el('div', { id: 'again', hidden: !later() }, el('p', { textContent: 'Some changes need a restart. Save your game first: the level starts again from its last checkpoint.' }), el('button', { textContent: 'Restart now', onclick: () => { try { sessionStorage.setItem('mw3auto', '1'); } catch {} running = false; keep(); try { localStorage.removeItem(KEY + 'run'); } catch {} location.reload(); } })),
+    ...NOW.map(row), ...LATER.map(row));
+  box.scrollTop = at;
+}
+const settings = () => { try { document.exitPointerLock && document.exitPointerLock(); } catch {} panel(); $('set').hidden = false; };
+$('open').onclick = $('gear').onclick = settings;
+const launch = () => ['--resolution_scale=' + S.res, '--present_effect=' + S.scaler, '--present_cas_additional_sharpness=' + S.cas / 100, '--anisotropic_override=' + S.aniso, '--present_letterbox=false', '--mnk_sensitivity=' + S.mouse / 100, '--audio_mute=' + S.mute];
 var Module;
 $('keys').hidden = !KEYS.length;
 $('go').onclick = () => {
   if (moving || running) return;
   try {
-    last = ''; lines = []; kinds = {}; cut = 0; try { localStorage.removeItem(KEY + 'last'); } catch {} t0 = performance.now(); running = true; $('go').disabled = true; add(navigator.userAgent); add(`cores ${navigator.hardwareConcurrency}, screen ${screen.width}x${screen.height} at ${devicePixelRatio}x, page 5${KEYS.length ? ", keyboard on" : ""}`); const memory = findMemory();
+    last = ''; lines = []; kinds = {}; cut = 0; try { localStorage.removeItem(KEY + 'last'); } catch {} t0 = performance.now(); running = true; $('go').disabled = true; add(navigator.userAgent); add(`cores ${navigator.hardwareConcurrency}, screen ${screen.width}x${screen.height} at ${devicePixelRatio}x, page 6${KEYS.length ? ", keyboard on" : ""}`); add('settings ' + JSON.stringify(S)); used = { ...S }; place(); const memory = findMemory();
     try { localStorage.setItem(KEY + 'run', '1'); } catch {}
     // The engine only uses the core count for a warning that the game repeats all the time.
     const six = "try{if(navigator.hardwareConcurrency<6)Object.defineProperty(navigator,'hardwareConcurrency',{get:()=>6,configurable:true})}catch(e){}\n";
@@ -267,9 +318,9 @@ $('go').onclick = () => {
     Module = {
       canvas: $('canvas'), wasmMemory: memory,
       locateFile: n => n.endsWith('.wasm') ? wasm : n,
-      arguments: ['--mw3_disc_url=' + disc, '--mw3_manifest_url=' + list, '--webgpu_frame_stats_interval_ms=5000', ...KEYS, ...new URLSearchParams(location.search).getAll('arg')],
+      arguments: ['--mw3_disc_url=' + disc, '--mw3_manifest_url=' + list, '--webgpu_frame_stats_interval_ms=2000', ...KEYS, ...launch(), ...new URLSearchParams(location.search).getAll('arg')],
       print: t => { console.log(t); hear(t); }, printErr: t => { console.warn(t); hear(t); },
-      rexTouchGamepad: { show: 'touch', opacity: 0.4 },
+      rexTouchGamepad: { show: 'touch', opacity: S.pad / 100 },
       rexOnFatal: r => { fail(r.kind + ': ' + r.message); add(r.text || ''); keep(); },
       onAbort: t => fail(t)
     };
@@ -290,7 +341,9 @@ $('go').onclick = () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw2.js').catch(() => {});
   if (!navigator.gpu) add('warning: this browser has no WebGPU graphics');
   try { if (was && old) localStorage.setItem(KEY + 'last', old); last = localStorage.getItem(KEY + 'last') || ''; } catch { last = was ? old : ''; }
+  if (was && S.res > 1) { put({ res: 1 }); add('the last run ended early, so the game resolution is back to Original'); }
   await loadEngine(); try { await openKept(); } catch (err) { note(null); $('isosay').textContent = 'The saved copy could not be opened. Pick your ISO again.'; } ready();
+  try { if (sessionStorage.getItem('mw3auto')) { sessionStorage.removeItem('mw3auto'); $('go').disabled ? say('Pick your ISO again, then press Start. Tip: "Save it in this browser" skips this step.') : $('go').click(); } } catch {}
 })();
 </script>
 </body>
