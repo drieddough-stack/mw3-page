@@ -46,6 +46,8 @@ progress{width:100%;height:14px;margin-top:12px;accent-color:var(--hot)}
 <div id="busy" hidden><progress id="prog" max="1" value="0"></progress><div class="acts"><button id="stop" class="quiet">Pause</button></div></div>
 <div class="acts" id="kept" hidden><button id="drop" class="quiet">Delete the saved copy</button></div></div>
 <div class="acts"><button id="go" disabled>Start</button><button id="back" class="quiet" hidden>Back to the game</button><button id="copy" class="quiet">Copy log</button></div>
+<div class="pick" id="keys" hidden><b>Keyboard and mouse</b><span>Click the picture once so the game takes the mouse. Esc gives it back.<br>
+Move W A S D, look with the mouse, shoot left click, aim right click, jump or select Space, crouch or go back C, sprint Shift, reload or use R, switch weapon 1, melee V, grenade G, flash Q, d-pad arrow keys, scores or objectives Tab, pause Enter. F11 is full screen.</span></div>
 <div id="log"></div>
 </main>
 <canvas id="canvas"></canvas>
@@ -76,7 +78,7 @@ const add = t => {
 };
 const say = t => { $('say').textContent = t; };
 const fail = t => { add('FAILED: ' + t); keep(); say('It stopped: ' + String(t).slice(0, 300) + ' Tap Copy log.'); document.body.classList.remove('play'); paint(); try { localStorage.removeItem(KEY + 'run'); } catch {} };
-const ready = () => { $('go').disabled = !(engine && listed && !running); if (!running && crossOriginIsolated) say(!engine ? 'Pick the engine file.' : !listed ? 'Now add your disc.' : 'Ready. Turn your phone sideways and tap Start.'); };
+const ready = () => { $('go').disabled = !(engine && listed && !running); if (!running && crossOriginIsolated) say(!engine ? 'Pick the engine file.' : !listed ? 'Now add your disc.' : KEYS.length ? 'Ready. Press Start.' : 'Ready. Turn your phone sideways and tap Start.'); };
 addEventListener('error', e => { if (e.message) { running ? add('page error: ' + e.message) : fail(e.message); } });
 addEventListener('unhandledrejection', e => fail(e.reason && e.reason.message || e.reason));
 $('copy').onclick = async () => { const t = $('say').textContent + '\n' + whole(); try { await navigator.clipboard.writeText(t); $('copy').textContent = 'Copied'; } catch { $('copy').textContent = 'Could not copy'; } };
@@ -247,11 +249,15 @@ function findMemory() {
   }
   throw new Error('This browser would not give the game enough memory. Close other tabs, close this one, and open it again.');
 }
+// Keyboard and mouse, where there is a mouse. Ctrl is left alone: Ctrl+W closes the tab. Esc is
+// the browser's own key for letting go of the mouse, so Enter pauses.
+const KEYS = matchMedia('(any-pointer: fine)').matches ? ['--mnk_mode=true', ...Object.entries({ a: 'Space', b: 'C', x: 'R', y: '1', left_shoulder: 'Q', right_shoulder: 'G', lstick_press: 'Shift', rstick_press: 'V', back: 'Tab', start: 'Return' }).map(([k, v]) => `--keybind_${k}=${v}`)] : [];
 var Module;
+$('keys').hidden = !KEYS.length;
 $('go').onclick = () => {
   if (moving || running) return;
   try {
-    last = ''; lines = []; kinds = {}; cut = 0; try { localStorage.removeItem(KEY + 'last'); } catch {} t0 = performance.now(); running = true; $('go').disabled = true; add(navigator.userAgent); add(`cores ${navigator.hardwareConcurrency}, screen ${screen.width}x${screen.height} at ${devicePixelRatio}x, page 4`); const memory = findMemory();
+    last = ''; lines = []; kinds = {}; cut = 0; try { localStorage.removeItem(KEY + 'last'); } catch {} t0 = performance.now(); running = true; $('go').disabled = true; add(navigator.userAgent); add(`cores ${navigator.hardwareConcurrency}, screen ${screen.width}x${screen.height} at ${devicePixelRatio}x, page 5${KEYS.length ? ", keyboard on" : ""}`); const memory = findMemory();
     try { localStorage.setItem(KEY + 'run', '1'); } catch {}
     // The engine only uses the core count for a warning that the game repeats all the time.
     const six = "try{if(navigator.hardwareConcurrency<6)Object.defineProperty(navigator,'hardwareConcurrency',{get:()=>6,configurable:true})}catch(e){}\n";
@@ -261,7 +267,7 @@ $('go').onclick = () => {
     Module = {
       canvas: $('canvas'), wasmMemory: memory,
       locateFile: n => n.endsWith('.wasm') ? wasm : n,
-      arguments: ['--mw3_disc_url=' + disc, '--mw3_manifest_url=' + list, '--webgpu_frame_stats_interval_ms=5000', ...new URLSearchParams(location.search).getAll('arg')],
+      arguments: ['--mw3_disc_url=' + disc, '--mw3_manifest_url=' + list, '--webgpu_frame_stats_interval_ms=5000', ...KEYS, ...new URLSearchParams(location.search).getAll('arg')],
       print: t => { console.log(t); hear(t); }, printErr: t => { console.warn(t); hear(t); },
       rexTouchGamepad: { show: 'touch', opacity: 0.4 },
       rexOnFatal: r => { fail(r.kind + ': ' + r.message); add(r.text || ''); keep(); },
