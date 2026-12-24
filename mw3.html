@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MW3 browser loader</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<style>
+:root{color-scheme:dark;--bg:#141517;--ink:#eceef0;--soft:#a3a7ad;--line:#3a3d42;--panel:#1d1f22;--hot:#ff6a26}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:24px max(18px,env(safe-area-inset-right)) 40px max(18px,env(safe-area-inset-left))}
+h1{font-size:32px;line-height:1.1;margin:0 0 8px;font-weight:600}
+p{margin:0 0 14px}
+.pick{display:block;border:1.5px solid var(--line);border-radius:8px;background:var(--panel);padding:14px 16px;margin:0 0 12px}
+.pick b{display:block}.pick span{color:var(--soft);display:block;overflow-wrap:anywhere}
+input[type=file]{margin-top:10px;font-size:16px;width:100%;min-height:44px}
+button{font:600 17px system-ui,sans-serif;min-height:50px;padding:0 20px;border:0;border-radius:8px;background:var(--hot);color:#141517}
+button.quiet{background:none;color:var(--ink);box-shadow:inset 0 0 0 1.5px var(--line)}
+button:disabled{opacity:.4}
+.acts{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}
+#say{font-size:18px}
+[hidden]{display:none!important}
+input[type=url]{width:100%;min-height:44px;margin-top:6px;padding:0 12px;font:16px system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1.5px solid var(--line);border-radius:8px}
+.pick label{display:block;margin-top:8px}.pick .acts{margin:10px 0 0}
+progress{width:100%;height:14px;margin-top:12px;accent-color:var(--hot)}
+#log{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,monospace;color:var(--soft)}
+#canvas{display:none;position:fixed;inset:0;margin:auto;width:min(100vw,177.78vh);height:min(100vh,56.25vw);background:#000;touch-action:none}
+#bar{display:none;position:fixed;top:0;left:50%;transform:translateX(-50%);z-index:9}
+#bar button{min-height:32px;font-size:13px;padding:0 12px;opacity:.6;background:var(--panel);color:var(--ink)}
+.play #canvas,.play #bar{display:block}.play main{display:none}.play{background:#000;overflow:hidden}
+</style>
+</head>
+<body>
+<main>
+<h1>MW3 in the browser</h1>
+<p id="say" role="status">Getting ready.</p>
+<div class="pick"><b>1. Engine file</b><span id="engsay">Pick mw3-browser.zip. It is kept in this browser, so you only do this once.</span><input type="file" id="eng"></div>
+<div class="pick"><b>2. Your disc image</b><span id="isosay">Pick your MW3 ISO. It is read from your device and never uploaded.</span>
+<div id="source"><input type="file" id="iso">
+<div class="acts"><button id="save" class="quiet" hidden>Save it in this browser</button></div>
+<label for="url">Or download it from your own link</label>
+<input type="url" id="url" placeholder="https://" autocapitalize="off" autocorrect="off" spellcheck="false">
+<div class="acts"><button id="get" class="quiet">Download</button></div></div>
+<div id="busy" hidden><progress id="prog" max="1" value="0"></progress><div class="acts"><button id="stop" class="quiet">Pause</button></div></div>
+<div class="acts" id="kept" hidden><button id="drop" class="quiet">Delete the saved copy</button></div></div>
+<div class="acts"><button id="go" disabled>Start</button><button id="back" class="quiet" hidden>Back to the game</button><button id="copy" class="quiet">Copy log</button></div>
+<div id="log"></div>
+</main>
+<canvas id="canvas"></canvas>
+<div id="bar"><button id="show">Log</button></div>
+<script>
+const $ = id => document.getElementById(id), KEY = 'mw3log', STORE = 'mw3-engine-1';
+let lines = [], file = null, engine = null, running = false, listed = null;
+// The log keeps its start and its end. Repeats are counted instead of printed.
+let last = '', t0 = 0, cut = 0, saved = 0, shown = 0; const HEAD = 260, TAIL = 340;
+const mine = () => { const out = lines.map(l => l.n > 1 ? `${l.t}  [x${l.n}, last at ${l.at}s]` : l.t); if (cut) out.splice(HEAD, 0, `... ${cut} lines left out ...`); return out.join('\n'); };
+const whole = () => (last ? '--- the last run ended without a message ---\n' + last + '\n--- end of the last run ---\n' : '') + mine();
+const keep = () => { saved = 0; const t = mine(); try { localStorage.setItem(KEY, t); } catch { try { localStorage.setItem(KEY, t.slice(0, 40000) + '\n...\n' + t.slice(-60000)); } catch {} } };
+const paint = () => { shown = 0; if (!document.body.classList.contains('play')) $('log').textContent = whole().split('\n').slice(-250).join('\n'); };
+const shape = t => t.replace(/\[t\d+\]/, '').replace(/0x[0-9a-f]+|\d+/gi, '#');
+let kinds = {};
+const add = t => {
+  t = String(t); const at = t0 ? ((performance.now() - t0) / 1000).toFixed(1) : '', text = (at ? at + 's ' : '') + t;
+  const same = t.replace(/\[t\d+\]/, ''), kind = shape(t), near = lines.slice(-8).find(l => l.same === same && same.length > 20);
+  if (near) { near.n++; near.at = at; }
+  else {
+    const seen = kinds[kind] = (kinds[kind] || 0) + 1;
+    // Many lines that differ only in numbers: keep the first ones, then only the latest.
+    const old = seen > 14 && kind.length > 20 && lines.findLast(l => l.kind === kind);
+    if (old) { old.n++; old.t = text; old.at = at; old.same = same; }
+    else { lines.push({ same, kind, n: 1, t: text, at }); if (lines.length > HEAD + TAIL) { lines.splice(HEAD, 1); cut++; } }
+  }
+  if (!saved) saved = setTimeout(keep, 250); if (!shown) shown = setTimeout(paint, 300);
+};
+const say = t => { $('say').textContent = t; };
+const fail = t => { add('FAILED: ' + t); keep(); say('It stopped: ' + String(t).slice(0, 300) + ' Tap Copy log.'); document.body.classList.remove('play'); paint(); try { localStorage.removeItem(KEY + 'run'); } catch {} };
+const ready = () => { $('go').disabled = !(engine && listed && !running); if (!running && crossOriginIsolated) say(!engine ? 'Pick the engine file.' : !listed ? 'Now add your disc.' : 'Ready. Turn your phone sideways and tap Start.'); };
+addEventListener('error', e => { if (e.message) { running ? add('page error: ' + e.message) : fail(e.message); } });
+addEventListener('unhandledrejection', e => fail(e.reason && e.reason.message || e.reason));
+$('copy').onclick = async () => { const t = $('say').textContent + '\n' + whole(); try { await navigator.clipboard.writeText(t); $('copy').textContent = 'Copied'; } catch { $('copy').textContent = 'Could not copy'; } };
+$('show').onclick = () => { document.body.classList.remove('play'); $('back').hidden = false; paint(); };
+$('back').onclick = () => document.body.classList.add('play');
+addEventListener('pagehide', () => { if (running) { add('page closed or reloaded normally'); keep(); } });
+document.addEventListener('visibilitychange', () => { if (running) { add('page ' + document.visibilityState); keep(); } });
+
+// ---- engine file: a zip holding codmw3.js and codmw3.wasm ----
+async function unzip(f) {
+  const tail = new DataView(await f.slice(Math.max(0, f.size - 65557)).arrayBuffer()); let p = tail.byteLength - 22;
+  while (p >= 0 && tail.getUint32(p, true) !== 0x06054b50) p--;
+  if (p < 0) throw new Error('That is not a zip file.');
+  const n = tail.getUint16(p + 10, true), size = tail.getUint32(p + 12, true), at = tail.getUint32(p + 16, true);
+  const dir = new DataView(await f.slice(at, at + size).arrayBuffer()), out = {}; let q = 0;
+  for (let i = 0; i < n; i++) {
+    const how = dir.getUint16(q + 10, true), packed = dir.getUint32(q + 20, true), nl = dir.getUint16(q + 28, true), el = dir.getUint16(q + 30, true), cl = dir.getUint16(q + 32, true), local = dir.getUint32(q + 42, true);
+    const name = new TextDecoder().decode(new Uint8Array(dir.buffer, q + 46, nl)).split('/').pop();
+    const head = new DataView(await f.slice(local, local + 30).arrayBuffer()), start = local + 30 + head.getUint16(26, true) + head.getUint16(28, true);
+    const body = f.slice(start, start + packed);
+    if (how !== 0 && how !== 8) throw new Error('This zip uses a format I cannot open.');
+    out[name] = how ? body.stream().pipeThrough(new DecompressionStream('deflate-raw')) : body; q += 46 + nl + el + cl;
+  }
+  return out;
+}
+async function loadEngine() {
+  const c = await caches.open(STORE), js = await c.match('./engine/codmw3.js'), wasm = await c.match('./engine/codmw3.wasm');
+  if (!js || !wasm) return;
+  engine = { js: new Blob([await js.blob()], { type: 'text/javascript' }), wasm: new Blob([await wasm.blob()], { type: 'application/wasm' }) };
+  $('engsay').textContent = `Ready, ${(engine.wasm.size / 1048576).toFixed(0)} MB. Pick a new one only when I send you an update.`;
+}
+$('eng').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try {
+    say('Unpacking the engine.'); const z = await unzip(f);
+    if (!z['codmw3.js'] || !z['codmw3.wasm']) throw new Error('This zip does not hold the MW3 engine.');
+    const c = await caches.open(STORE);
+    await c.put('./engine/codmw3.js', new Response(z['codmw3.js'], { headers: { 'Content-Type': 'text/javascript' } }));
+    await c.put('./engine/codmw3.wasm', new Response(z['codmw3.wasm'], { headers: { 'Content-Type': 'application/wasm' } }));
+    engine = null; await loadEngine(); add('engine file stored'); ready();
+  } catch (err) { fail(err.message); }
+};
+
+// ---- disc image: list the files on it ----
+async function readDisc(f) {
+  const bytes = async (at, n) => new DataView(await f.slice(at, at + n).arrayBuffer()), magic = 'MICROSOFT*XBOX*MEDIA';
+  for (const base of [0, 0xFD90000, 0x2080000, 0x18300000]) {
+    if (f.size < base + 0x10800) continue;
+    const v = await bytes(base + 0x10000, 64);
+    if (new TextDecoder().decode(new Uint8Array(v.buffer, 0, 20)) !== magic) continue;
+    const files = [];
+    const walk = async (sector, size, path, depth) => {
+      if (!size || depth > 16) return;
+      const d = await bytes(base + sector * 2048, size), todo = [0], seen = new Set();
+      while (todo.length) {
+        const o = todo.pop(); if (seen.has(o) || o + 14 > d.byteLength) continue; seen.add(o);
+        const l = d.getUint16(o, true), r = d.getUint16(o + 2, true); if (l === 0xFFFF && r === 0xFFFF && d.getUint8(o + 13) === 255) continue;
+        const start = d.getUint32(o + 4, true), len = d.getUint32(o + 8, true), attr = d.getUint8(o + 12), nl = d.getUint8(o + 13);
+        const name = new TextDecoder('windows-1252').decode(new Uint8Array(d.buffer, o + 14, nl));
+        if (l && l !== 0xFFFF) todo.push(l * 4); if (r && r !== 0xFFFF) todo.push(r * 4);
+        if (attr & 16) await walk(start, len, path + name + '/', depth + 1);
+        else files.push({ path: path + name, size: len, offset: base + start * 2048 });
+      }
+    };
+    await walk(v.getUint32(20, true), v.getUint32(24, true), '', 0);
+    return files;
+  }
+  throw new Error('That is not an Xbox 360 disc image.');
+}
+const size = n => (n / 1073741824).toFixed(1) + ' GB';
+async function useDisc(f, saved) {
+  const files = await readDisc(f);
+  if (!files.some(x => x.path.toLowerCase() === 'default.xex')) throw new Error('default.xex is not on this disc.');
+  file = f; listed = files; add(`disc: ${files.length} files${saved ? ', saved copy' : ''}`);
+  $('isosay').textContent = saved ? `Saved in this browser, ${size(f.size)}. Nothing to pick.` : `${f.name}: ${files.length} files, ${size(f.size)}`;
+  $('source').hidden = saved; $('kept').hidden = !saved; $('save').hidden = saved; ready();
+}
+$('iso').onchange = async e => {
+  const f = e.target.files[0]; listed = null; if (!f) return ready();
+  try { await useDisc(f, false); } catch (err) { $('isosay').textContent = err.message; ready(); }
+};
+
+// ---- keep the disc in this browser: copied from a picked file, or downloaded in pieces ----
+const NOTE = 'mw3disc';
+const note = v => { try { if (v === undefined) return JSON.parse(localStorage.getItem(NOTE)); v ? localStorage.setItem(NOTE, JSON.stringify(v)) : localStorage.removeItem(NOTE); } catch {} return null; };
+const copier = () => {
+  const PIECE = 16 * 1048576; let stop = false;
+  onmessage = async e => {
+    if (e.data === 'stop') { stop = true; return; }
+    const { file, url } = e.data; let at = e.data.from, total = e.data.total, h;
+    try {
+      const root = await navigator.storage.getDirectory(), f = await root.getFileHandle('mw3-disc.iso', { create: true });
+      h = await f.createSyncAccessHandle(); at = Math.min(at, h.getSize()); if (!at) h.truncate(0);
+      const put = b => { let n = 0; while (n < b.length) { const w = h.write(b.subarray(n), { at: at + n }); if (!w) throw new Error('This device is out of space.'); n += w; } at += b.length; };
+      const told = () => { h.flush(); postMessage({ at, total }); };
+      if (url && !total) { try { const r = await fetch(url, { method: 'HEAD' }); if (r.ok) total = +r.headers.get('Content-Length') || 0; } catch {} }
+      let end = false, misses = 0;
+      while (!stop && !end && (!total || at < total)) {
+        if (file) { put(new Uint8Array(await file.slice(at, at + PIECE).arrayBuffer())); told(); continue; }
+        try {
+          const r = await fetch(url, { headers: { Range: `bytes=${at}-${at + PIECE - 1}` } });
+          if (r.status === 416) { end = true; break; }
+          if (r.status !== 200 && r.status !== 206) { const x = new Error('The link answered with error ' + r.status + '.'); x.final = r.status < 500 && r.status !== 429; throw x; }
+          if (/text\/html/i.test(r.headers.get('Content-Type') || '')) { const x = new Error('That link opens a web page, not the file itself.'); x.final = true; throw x; }
+          const all = /\/(\d+)$/.exec(r.headers.get('Content-Range') || ''); if (all) total = +all[1];
+          if (r.status === 206) { const b = new Uint8Array(await r.arrayBuffer()); put(b); if (!total && b.length < PIECE) end = true; told(); }
+          else {
+            // This server only sends the file from the start, so it cannot be resumed.
+            at = 0; h.truncate(0); total = +r.headers.get('Content-Length') || total; const s = r.body.getReader(); let last = 0;
+            for (;;) { const { done, value } = await s.read(); if (done) { end = true; break; } if (stop) { await s.cancel(); break; } put(value); if (at - last > PIECE) { last = at; told(); } }
+          }
+          misses = 0;
+        } catch (x) {
+          if (x.final || /space|quota/i.test(x.name + x.message) || ++misses > 5) throw x;
+          postMessage({ at, total, wait: true }); await new Promise(r => setTimeout(r, 1500 * misses));
+        }
+      }
+      if (!stop && total && at !== total) throw new Error('The file arrived incomplete.');
+      h.flush(); h.close(); postMessage({ at, total: total || at, done: !stop, paused: stop });
+    } catch (x) { try { h && h.close(); } catch {} postMessage({ at, total, error: /quota|space/i.test(x.name + x.message) ? 'Not enough free space on this device.' : x instanceof TypeError && url ? 'The link could not be read. It may be offline, or its server does not allow other pages to read it.' : x.message }); }
+  };
+};
+let moving = null, awake = null;
+const calm = on => { $('source').hidden = on; $('busy').hidden = !on; if (!on) { moving && moving.terminate(); moving = null; try { awake && awake.release(); } catch {} awake = null; $('stop').disabled = false; } };
+async function keepDisc({ file: from, url }) {
+  const old = note(), same = old && !old.done && (url ? old.url === url : old.name === from.name && old.total === from.size);
+  const start = same ? old.at : 0, total = from ? from.size : same ? old.total : 0;
+  // Safari updates this figure late, so it only goes in the log and the real write decides.
+  try { const e = await navigator.storage.estimate(); add(`space offered: ${size(e.quota - e.usage)}, needed: ${total ? size(total - start) : 'unknown'}`); } catch {}
+  try { await navigator.storage.persist(); } catch {} try { awake = await navigator.wakeLock.request('screen'); } catch {}
+  calm(true); $('isosay').textContent = 'Starting. Keep this page open and the screen on.';
+  const t0 = performance.now(); let base = -1;
+  moving = new Worker(URL.createObjectURL(new Blob(['(' + copier + ')()'], { type: 'text/javascript' })));
+  moving.onerror = e => { calm(false); $('isosay').textContent = 'Saving stopped: ' + (e.message || 'unknown error'); };
+  moving.onmessage = async ({ data: d }) => {
+    note({ url: url || null, name: from ? from.name : null, at: d.at, total: d.total || 0, done: !!d.done });
+    if (base < 0) base = start;
+    if (d.error) { calm(false); $('isosay').textContent = `${d.error} ${d.at ? size(d.at) + ' is saved. Try again to carry on from there.' : ''}`; add('saving: ' + d.error); return; }
+    if (d.paused) { calm(false); $('isosay').textContent = `Paused at ${size(d.at)}. Start it again to carry on.`; return; }
+    if (d.done) { calm(false); try { await openKept(); } catch (err) { note(null); await wipe(); $('isosay').textContent = err.message; } return; }
+    if (d.total) $('prog').value = d.at / d.total; else $('prog').removeAttribute('value');
+    const speed = (d.at - base) / (performance.now() - t0) * 1000, left = d.total && speed > 0 ? Math.ceil((d.total - d.at) / speed / 60) : 0;
+    $('isosay').textContent = d.wait ? 'Connection lost. Trying again.' : `${size(d.at)}${d.total ? ' of ' + size(d.total) : ''}${left ? ', about ' + left + ' min left' : ''}. Keep this page open and the screen on.`;
+  };
+  moving.postMessage({ file: from, url, from: start, total });
+}
+const wipe = async () => { try { await (await navigator.storage.getDirectory()).removeEntry('mw3-disc.iso'); } catch {} };
+async function openKept() {
+  const n = note(); if (!n) return;
+  if (!n.done) { if (n.at) { $('isosay').textContent = `${size(n.at)} is already saved. Pick the same ISO or use the same link to carry on.`; if (n.url) $('url').value = n.url; } return; }
+  await useDisc(await (await (await navigator.storage.getDirectory()).getFileHandle('mw3-disc.iso')).getFile(), true);
+}
+$('save').onclick = () => file && keepDisc({ file });
+$('get').onclick = () => {
+  let u; try { u = new URL($('url').value.trim()); } catch { $('isosay').textContent = 'Paste the full link, starting with https://'; return; }
+  if (u.protocol !== 'https:' && u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') { $('isosay').textContent = 'The link has to start with https://'; return; }
+  keepDisc({ url: u.href });
+};
+$('stop').onclick = () => { $('stop').disabled = true; moving && moving.postMessage('stop'); };
+$('drop').onclick = async () => { await wipe(); note(null); file = listed = null; $('source').hidden = false; $('kept').hidden = true; $('isosay').textContent = 'Deleted. Pick your MW3 ISO, or use a link.'; ready(); };
+
+// ---- run ----
+const hear = t => { add(t); if (/Failed to load XEX|Failed to launch module|could not open the disc/.test(t)) setTimeout(() => fail(t), 500); else if (/^program exited/.test(t)) setTimeout(() => fail('the game program ended'), 500); };
+function findMemory() {
+  for (const max of [4096, 3840, 3584, 3328, 3200, 3072]) {
+    try { const m = new WebAssembly.Memory({ initial: 3072 * 16, maximum: max * 16, shared: true }); add(`memory: 3072 MB, up to ${max} MB`); return m; }
+    catch (e) { add(`memory up to ${max} MB: ${e.message}`); }
+  }
+  throw new Error('This browser would not give the game enough memory. Close other tabs, close this one, and open it again.');
+}
+var Module;
+$('go').onclick = () => {
+  if (moving || running) return;
+  try {
+    last = ''; lines = []; kinds = {}; cut = 0; try { localStorage.removeItem(KEY + 'last'); } catch {} t0 = performance.now(); running = true; $('go').disabled = true; add(navigator.userAgent); add(`cores ${navigator.hardwareConcurrency}, screen ${screen.width}x${screen.height} at ${devicePixelRatio}x, page 4`); const memory = findMemory();
+    try { localStorage.setItem(KEY + 'run', '1'); } catch {}
+    // The engine only uses the core count for a warning that the game repeats all the time.
+    const six = "try{if(navigator.hardwareConcurrency<6)Object.defineProperty(navigator,'hardwareConcurrency',{get:()=>6,configurable:true})}catch(e){}\n";
+    const js = URL.createObjectURL(new Blob([six, engine.js], { type: 'text/javascript' })), wasm = URL.createObjectURL(engine.wasm), disc = URL.createObjectURL(file);
+    const list = URL.createObjectURL(new Blob([JSON.stringify({ files: listed })], { type: 'application/json' }));
+    document.body.classList.add('play');
+    Module = {
+      canvas: $('canvas'), wasmMemory: memory,
+      locateFile: n => n.endsWith('.wasm') ? wasm : n,
+      arguments: ['--mw3_disc_url=' + disc, '--mw3_manifest_url=' + list, '--webgpu_frame_stats_interval_ms=5000', ...new URLSearchParams(location.search).getAll('arg')],
+      print: t => { console.log(t); hear(t); }, printErr: t => { console.warn(t); hear(t); },
+      rexTouchGamepad: { show: 'touch', opacity: 0.4 },
+      rexOnFatal: r => { fail(r.kind + ': ' + r.message); add(r.text || ''); keep(); },
+      onAbort: t => fail(t)
+    };
+    const s = document.createElement('script'); s.src = js; s.onerror = () => fail('the engine script did not start'); document.body.append(s); add('starting');
+    setInterval(() => { if (running && document.body.classList.contains('play')) { add(`still running, engine memory ${Math.round(memory.buffer.byteLength / 1048576)} MB`); } }, 5000);
+  } catch (err) { running = false; fail(err.message); }
+};
+(async () => {
+  let old = '', was = null; try { old = localStorage.getItem(KEY) || ''; was = localStorage.getItem(KEY + 'run'); localStorage.removeItem(KEY + 'run'); } catch {}
+  if (!crossOriginIsolated) {
+    if (!('serviceWorker' in navigator)) return fail('Open this in a normal tab, not a private one.');
+    let n = 0; try { n = +sessionStorage.getItem('mw3tries') || 0; sessionStorage.setItem('mw3tries', n + 1); } catch {}
+    if (was) try { localStorage.setItem(KEY + 'run', was); } catch {}
+    if (n > 3) return fail('shared memory stayed off');
+    await navigator.serviceWorker.register('sw2.js'); await navigator.serviceWorker.ready; setTimeout(() => location.reload(), 400); return;
+  }
+  try { sessionStorage.removeItem('mw3tries'); } catch {}
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw2.js').catch(() => {});
+  if (!navigator.gpu) add('warning: this browser has no WebGPU graphics');
+  try { if (was && old) localStorage.setItem(KEY + 'last', old); last = localStorage.getItem(KEY + 'last') || ''; } catch { last = was ? old : ''; }
+  await loadEngine(); try { await openKept(); } catch (err) { note(null); $('isosay').textContent = 'The saved copy could not be opened. Pick your ISO again.'; } ready();
+})();
+</script>
+</body>
+</html>
